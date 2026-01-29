@@ -179,28 +179,12 @@ class SemanticDocumentProcessor:
                 logger.warning(f"Document {doc_id} resulted in no chunks after semantic splitting")
                 return None
             
-            # Step 3: Role classification
-            # Note: For semantic chunking, we classify entire chunks, not individual sentences
-            logger.debug(f"Step 3/3: Classifying roles for {doc_id}")
-            start_time = time.time()
-            
-            # Create pseudo-sentence objects for classifier
-            chunk_texts = [{"text": chunk["text"]} for chunk in chunks]
-            
-            if self.use_caching and self.classifier:
-                labeled = self.classifier.classify(chunk_texts)
-            else:
-                labeled = assign_roles_llm(chunk_texts, batch_size=self.batch_size)
-            
-            classify_time = time.time() - start_time
-            logger.debug(f"Classification completed in {classify_time:.2f}s")
-            
             # Step 4: Merge metadata with chunks
             logger.debug(f"Step 4/3: Merging metadata for {doc_id}")
             final_chunks = []
             metadata_dict = metadata.to_dict()
             
-            for idx, (chunk, labeled_chunk) in enumerate(zip(chunks, labeled)):
+            for idx, (chunk, labeled_chunk) in enumerate(zip(chunks, "null")):
                 ordered_chunk = {
                     **metadata_dict,
                     "chunk_id": f"{doc_id}_{idx}",
@@ -209,11 +193,10 @@ class SemanticDocumentProcessor:
                     "end_char": chunk["end_char"],
                     "num_sentences": chunk["num_sentences"],
                     "avg_similarity": chunk["avg_similarity"],
-                    "role": labeled_chunk["role"]
                 }
                 final_chunks.append(ordered_chunk)
             
-            total_time = clean_time + chunk_time + classify_time
+            total_time = clean_time + chunk_time
             logger.info(
                 f"Document {doc_id} processed successfully: "
                 f"{len(final_chunks)} chunks in {total_time:.2f}s"

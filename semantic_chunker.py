@@ -1,12 +1,13 @@
 """
-Semantic Chunker Module
+Semantic Chunker Module (Modified)
 Splits legal text into semantically coherent chunks using embedding similarity.
 No overlap between chunks.
+Includes chunk-to-document similarity calculation and top-k selection.
 """
 import re
 import logging
 import numpy as np
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from sentence_transformers import SentenceTransformer
 
@@ -23,6 +24,7 @@ class SemanticChunk:
     end_char: int
     sentences: List[str]
     avg_similarity: float
+    doc_similarity: float = 0.0  # New field for chunk-to-document similarity
     
     def to_dict(self) -> Dict:
         """Convert to dictionary format."""
@@ -32,7 +34,8 @@ class SemanticChunk:
             "start_char": self.start_char,
             "end_char": self.end_char,
             "num_sentences": len(self.sentences),
-            "avg_similarity": round(self.avg_similarity, 4)
+            "avg_similarity": round(self.avg_similarity, 4),
+            "doc_similarity": round(self.doc_similarity, 4)
         }
 
 
@@ -41,6 +44,7 @@ class SemanticChunker:
     Semantic chunker that groups sentences based on embedding similarity.
     Uses cosine similarity between consecutive sentences to determine chunk boundaries.
     No overlap between chunks.
+    Includes chunk-to-document similarity calculation.
     """
     
     def __init__(
@@ -181,32 +185,81 @@ class SemanticChunker:
         
         return chunks
     
-    def split(self, text: str) -> List[Dict]:
+    def _compute_document_embedding(self, text: str) -> np.ndarray:
+        """
+        Compute embedding for the entire document.
+        
+        Args:
+            text: Full document text
+            
+        Returns:
+            Document embedding vector
+        """
+        logger.debug("Computing document embedding")
+        doc_embedding = self.model.encode(text, show_progress_bar=False)
+        return doc_embedding
+    
+    def _compute_chunk_doc_similarities(
+        self,
+        chunk_texts: List[str],
+        doc_embedding: np.ndarray
+    ) -> List[float]:
+        """
+        Compute similarity between each chunk and the document.
+        
+        Args:
+            chunk_texts: List of chunk text strings
+            doc_embedding: Document embedding vector
+            
+        Returns:
+            List of similarity scores
+        """
+        logger.debug(f"Computing chunk-to-document similarities for {len(chunk_texts)} chunks")
+        
+        # Generate chunk embeddings
+        chunk_embeddings = self.model.encode(chunk_texts, show_progress_bar=False)
+        
+        # Compute similarities
+        similarities = []
+        for chunk_emb in chunk_embeddings:
+            sim = self._compute_similarity(chunk_emb, doc_embedding)
+            similarities.append(sim)
+        
+        return similarities
+    
+    def split(self, text: str, compute_doc_similarity: bool = True) -> Tuple[List[Dict], np.ndarray]:
         """
         Split text into semantic chunks with character offsets.
         No overlap between chunks.
+        Optionally compute chunk-to-document similarity.
         
         Args:
             text: Input text to split
+            compute_doc_similarity: Whether to compute chunk-to-document similarity
             
         Returns:
-            List of chunk dictionaries with metadata
+            Tuple of (list of chunk dictionaries with metadata, document embedding)
         """
         if not text:
             logger.warning("Empty text provided for splitting")
-            return []
+            return [], None
         
         original_length = len(text)
         logger.info(f"Starting semantic chunking. Text length: {original_length} chars")
         
         try:
+            # Compute document embedding first if needed
+            doc_embedding = None
+            if compute_doc_similarity:
+                doc_embedding = self._compute_document_embedding(text)
+            
             # Step 1: Split into sentences
             logger.debug("Splitting text into sentences")
             sentences = self._split_sentences(text)
             
             if not sentences:
                 logger.warning("No sentences extracted from text")
-                return []
+                return [], doc_embedding
             
             logger.info(f"Extracted {len(sentences)} sentences")
             
@@ -224,6 +277,8 @@ class SemanticChunker:
             current_pos = 0
             skipped_count = 0
             
+            # First pass: create chunks
+            chunk_texts = []
             for chunk_id, sentence_indices in enumerate(chunk_groups, start=1):
                 # Combine sentences in this chunk
                 chunk_sentences = [sentences[i] for i in sentence_indices]
@@ -233,6 +288,8 @@ class SemanticChunker:
                 if len(chunk_text) < self.min_chunk_size:
                     skipped_count += 1
                     continue
+                
+                chunk_texts.append(chunk_text)
                 
                 # Calculate average similarity within chunk
                 if len(sentence_indices) > 1:
@@ -255,9 +312,7 @@ class SemanticChunker:
                     first_sentence = chunk_sentences[0]
                     start_char = text.find(first_sentence, current_pos)
                     if start_char == -1:
-                        logger.warning(
-                            f"Could not locate chunk {chunk_id} in original text"
-                        )
+                        
                         start_char = current_pos
                 
                 end_char = start_char + len(chunk_text)
@@ -269,11 +324,27 @@ class SemanticChunker:
                         start_char=start_char,
                         end_char=end_char,
                         sentences=chunk_sentences,
-                        avg_similarity=avg_similarity
+                        avg_similarity=avg_similarity,
+                        doc_similarity=0.0  # Will be updated below
                     )
                 )
                 
                 current_pos = end_char
+            
+            # Step 5: Compute chunk-to-document similarities
+            if compute_doc_similarity and doc_embedding is not None and chunk_texts:
+                doc_similarities = self._compute_chunk_doc_similarities(chunk_texts, doc_embedding)
+                
+                # Update chunks with document similarities
+                for chunk, doc_sim in zip(chunks, doc_similarities):
+                    chunk.doc_similarity = doc_sim
+                
+                logger.info(
+                    f"Computed chunk-to-doc similarities. "
+                    f"Avg: {np.mean(doc_similarities):.4f}, "
+                    f"Min: {np.min(doc_similarities):.4f}, "
+                    f"Max: {np.max(doc_similarities):.4f}"
+                )
             
             logger.info(
                 f"Semantic chunking complete. "
@@ -281,11 +352,58 @@ class SemanticChunker:
             )
             
             # Convert to dict format
-            return [c.to_dict() for c in chunks]
+            return [c.to_dict() for c in chunks], doc_embedding
             
         except Exception as e:
             logger.error(f"Error during semantic chunking: {e}", exc_info=True)
             raise
+    
+    def select_top_k_chunks(
+        self,
+        chunks: List[Dict],
+        k: int,
+        sort_by: str = "doc_similarity"
+    ) -> List[Dict]:
+        """
+        Select top k chunks based on a scoring criterion.
+        
+        Args:
+            chunks: List of chunk dictionaries
+            k: Number of chunks to select
+            sort_by: Field to sort by ('doc_similarity' or 'avg_similarity')
+            
+        Returns:
+            List of top k chunks, sorted by original chunk order
+        """
+        if not chunks:
+            logger.warning("No chunks provided for top-k selection")
+            return []
+        
+        if k <= 0:
+            logger.warning(f"Invalid k value: {k}. Returning empty list.")
+            return []
+        
+        if k >= len(chunks):
+            logger.info(f"k ({k}) >= number of chunks ({len(chunks)}). Returning all chunks.")
+            return chunks
+        
+        logger.info(f"Selecting top {k} chunks from {len(chunks)} total chunks based on {sort_by}")
+        
+        # Sort by the specified criterion
+        sorted_chunks = sorted(chunks, key=lambda x: x.get(sort_by, 0), reverse=True)
+        
+        # Select top k
+        top_k = sorted_chunks[:k]
+        
+        # Re-sort by original chunk_id to maintain document order
+        top_k_sorted = sorted(top_k, key=lambda x: x.get("chunk_id", 0))
+        
+        logger.info(
+            f"Selected top {k} chunks. "
+            f"Score range: [{top_k_sorted[0].get(sort_by, 0):.4f} - {top_k_sorted[-1].get(sort_by, 0):.4f}]"
+        )
+        
+        return top_k_sorted
 
 
 def split_into_semantic_chunks(
@@ -293,8 +411,9 @@ def split_into_semantic_chunks(
     model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
     similarity_threshold: float = 0.5,
     min_sentences_per_chunk: int = 2,
-    max_sentences_per_chunk: int = 10
-) -> List[Dict]:
+    max_sentences_per_chunk: int = 10,
+    compute_doc_similarity: bool = True
+) -> Tuple[List[Dict], Optional[np.ndarray]]:
     """
     Split text into semantic chunks with no overlap.
     
@@ -304,9 +423,10 @@ def split_into_semantic_chunks(
         similarity_threshold: Similarity threshold for grouping
         min_sentences_per_chunk: Minimum sentences per chunk
         max_sentences_per_chunk: Maximum sentences per chunk
+        compute_doc_similarity: Whether to compute chunk-to-document similarity
         
     Returns:
-        List of chunk dictionaries
+        Tuple of (list of chunk dictionaries, document embedding)
     """
     chunker = SemanticChunker(
         model_name=model_name,
@@ -314,7 +434,43 @@ def split_into_semantic_chunks(
         min_sentences_per_chunk=min_sentences_per_chunk,
         max_sentences_per_chunk=max_sentences_per_chunk
     )
-    return chunker.split(text)
+    return chunker.split(text, compute_doc_similarity=compute_doc_similarity)
+
+
+def select_top_k_chunks_from_text(
+    text: str,
+    k: int,
+    model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+    similarity_threshold: float = 0.5,
+    min_sentences_per_chunk: int = 2,
+    max_sentences_per_chunk: int = 10,
+    sort_by: str = "doc_similarity"
+) -> List[Dict]:
+    """
+    Convenience function to chunk text and select top k chunks in one call.
+    
+    Args:
+        text: Input text
+        k: Number of chunks to select
+        model_name: Sentence transformer model name
+        similarity_threshold: Similarity threshold for grouping
+        min_sentences_per_chunk: Minimum sentences per chunk
+        max_sentences_per_chunk: Maximum sentences per chunk
+        sort_by: Field to sort by ('doc_similarity' or 'avg_similarity')
+        
+    Returns:
+        List of top k chunks
+    """
+    chunker = SemanticChunker(
+        model_name=model_name,
+        similarity_threshold=similarity_threshold,
+        min_sentences_per_chunk=min_sentences_per_chunk,
+        max_sentences_per_chunk=max_sentences_per_chunk
+    )
+    
+    chunks, _ = chunker.split(text, compute_doc_similarity=True)
+    
+    return chunker.select_top_k_chunks(chunks, k, sort_by=sort_by)
 
 
 if __name__ == "__main__":
@@ -323,8 +479,6 @@ if __name__ == "__main__":
         level=logging.INFO,
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
-    
-    from legal_text_cleaner import clean_legal_text
     
     # Test with sample text
     sample = """
@@ -339,16 +493,19 @@ if __name__ == "__main__":
     After careful consideration, the court found merit in the appellant's arguments.
     The judgment of the lower court was set aside.
     The matter was remanded for fresh consideration with specific directions.
+    
+    The Supreme Court emphasized the importance of interpreting contracts fairly.
+    Both parties were directed to bear their own costs.
+    The decision was delivered unanimously by a three-judge bench.
     """
     
-    cleaned = clean_legal_text(sample)
-    
-    print("\n=== SEMANTIC CHUNKING ===")
-    chunks = split_into_semantic_chunks(
-        cleaned,
+    print("\n=== SEMANTIC CHUNKING WITH DOC SIMILARITY ===")
+    chunks, doc_emb = split_into_semantic_chunks(
+        sample,
         similarity_threshold=0.5,
         min_sentences_per_chunk=2,
-        max_sentences_per_chunk=5
+        max_sentences_per_chunk=5,
+        compute_doc_similarity=True
     )
     
     print(f"\nTotal semantic chunks: {len(chunks)}")
@@ -356,5 +513,23 @@ if __name__ == "__main__":
         print(f"\nChunk {chunk['chunk_id']}:")
         print(f"  Sentences: {chunk['num_sentences']}")
         print(f"  Avg Similarity: {chunk['avg_similarity']}")
+        print(f"  Doc Similarity: {chunk['doc_similarity']}")
         print(f"  Text: {chunk['text'][:100]}...")
         print(f"  Position: [{chunk['start_char']}:{chunk['end_char']}]")
+    
+    print("\n=== TOP-K CHUNK SELECTION ===")
+    k = 3
+    top_k_chunks = select_top_k_chunks_from_text(
+        sample,
+        k=k,
+        similarity_threshold=0.5,
+        min_sentences_per_chunk=2,
+        max_sentences_per_chunk=5,
+        sort_by="doc_similarity"
+    )
+    
+    print(f"\nSelected top {k} chunks based on document similarity:")
+    for chunk in top_k_chunks:
+        print(f"\nChunk {chunk['chunk_id']}:")
+        print(f"  Doc Similarity: {chunk['doc_similarity']}")
+        print(f"  Text: {chunk['text'][:100]}...")
