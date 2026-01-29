@@ -1,0 +1,17 @@
+# Core dependencies
+langchain-ollama>=0.1.0
+
+# Optional dependencies for enhanced functionality
+# Uncomment if needed:
+
+# For progress bars
+# tqdm>=4.66.0
+
+# For better JSON handling
+# orjson>=3.9.0
+
+# For parallel processing
+# joblib>=1.3.0
+
+# For data validation
+# pydantic>=2.5.0
