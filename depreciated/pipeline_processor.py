@@ -1,6 +1,7 @@
 """
 Pipeline Processor Module
 Orchestrates the complete legal document processing pipeline.
+Now using paragraph splitter instead of sentence splitter.
 """
 import json
 import logging
@@ -9,9 +10,9 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from dataclasses import dataclass, asdict
 
-from config_loader import load_classifier_config, load_processing_config
+from config_loader import load_classifier_config, load_processing_config, load_paragraph_splitter_config
 from legal_text_cleaner import clean_legal_text, LegalTextCleaner
-from sentence_splitter import split_into_sentences_with_offsets, SentenceSplitter
+from depreciated.paragraph_splitter import split_into_paragraphs_with_offsets, ParagraphSplitter, SplitStrategy
 from legal_role_classifier_llm import assign_roles_llm, LegalRoleClassifier, ClassifierConfig
 
 # Configure logger
@@ -52,7 +53,6 @@ class ProcessingStats:
     successful_documents: int = 0
     failed_documents: int = 0
     total_chunks: int = 0
-    total_sentences: int = 0
     total_time: float = 0.0
     avg_time_per_doc: float = 0.0
     failed_doc_ids: List[str] = None
@@ -67,25 +67,72 @@ class ProcessingStats:
 
 
 class DocumentProcessor:
-    """Optimized document processor with comprehensive logging."""
+    """Optimized document processor with comprehensive logging using paragraph splitter."""
     
-    def __init__(self, use_caching: bool = True):
-        logger.info("Initializing DocumentProcessor")
+    def __init__(
+        self,
+        use_caching: bool = True,
+        split_strategy: Optional[str] = None,
+        custom_pattern: Optional[str] = None,
+        fixed_size: Optional[int] = None,
+        min_chunk_size: Optional[int] = None
+    ):
+        """
+        Initialize DocumentProcessor.
+        
+        Args:
+            use_caching: Whether to cache component instances
+            split_strategy: Override config splitting strategy
+            custom_pattern: Override custom regex pattern
+            fixed_size: Override fixed size for FIXED_SIZE strategy
+            min_chunk_size: Override minimum chunk size
+        """
+        logger.info("Initializing DocumentProcessor with paragraph splitter")
 
         processing_cfg = load_processing_config()
         classifier_cfg = load_classifier_config()
+        splitter_cfg = load_paragraph_splitter_config()
 
         self.batch_size = processing_cfg["batch_size"]
         self.use_caching = use_caching
+        
+        # Override splitter config if provided
+        self.split_strategy = split_strategy or splitter_cfg["strategy"]
+        self.custom_pattern = custom_pattern or splitter_cfg["custom_pattern"]
+        self.fixed_size = fixed_size or splitter_cfg["fixed_size"]
+        self.min_chunk_size = min_chunk_size or splitter_cfg["min_chunk_size"]
 
         if use_caching:
             self.cleaner = LegalTextCleaner()
-            self.splitter = SentenceSplitter()
+            
+            # Map string strategy to enum
+            strategy_map = {
+                "double_newline": SplitStrategy.DOUBLE_NEWLINE,
+                "single_newline": SplitStrategy.SINGLE_NEWLINE,
+                "sentence": SplitStrategy.SENTENCE,
+                "fixed_size": SplitStrategy.FIXED_SIZE,
+                "regex": SplitStrategy.REGEX
+            }
+            
+            strategy_enum = strategy_map.get(
+                self.split_strategy.lower(),
+                SplitStrategy.DOUBLE_NEWLINE
+            )
+            
+            self.splitter = ParagraphSplitter(
+                strategy=strategy_enum,
+                custom_pattern=self.custom_pattern,
+                fixed_size=self.fixed_size,
+                min_chunk_size=self.min_chunk_size
+            )
+            
             self.classifier = LegalRoleClassifier(classifier_cfg)
 
             logger.info(
                 f"Pipeline using model={classifier_cfg.model}, "
-                f"batch_size={classifier_cfg.batch_size}"
+                f"batch_size={classifier_cfg.batch_size}, "
+                f"split_strategy={self.split_strategy}, "
+                f"min_chunk_size={self.min_chunk_size}"
             )
         else:
             self.cleaner = None
@@ -126,20 +173,38 @@ class DocumentProcessor:
                 logger.warning(f"Document {doc_id} resulted in empty text after cleaning")
                 return None
             
-            # Step 2: Sentence chunking
-            logger.debug(f"Step 2/3: Splitting sentences for {doc_id}")
+            # Step 2: Paragraph chunking
+            logger.debug(f"Step 2/3: Splitting paragraphs for {doc_id}")
             start_time = time.time()
             
             if self.use_caching and self.splitter:
-                sentences = self.splitter.split(cleaned)
+                chunks = self.splitter.split(cleaned)
             else:
-                sentences = split_into_sentences_with_offsets(cleaned)
+                # Map string strategy to enum for non-cached mode
+                strategy_map = {
+                    "double_newline": SplitStrategy.DOUBLE_NEWLINE,
+                    "single_newline": SplitStrategy.SINGLE_NEWLINE,
+                    "sentence": SplitStrategy.SENTENCE,
+                    "fixed_size": SplitStrategy.FIXED_SIZE,
+                    "regex": SplitStrategy.REGEX
+                }
+                strategy_enum = strategy_map.get(
+                    self.split_strategy.lower(),
+                    SplitStrategy.DOUBLE_NEWLINE
+                )
+                
+                chunks = split_into_paragraphs_with_offsets(
+                    cleaned,
+                    strategy=strategy_enum,
+                    custom_pattern=self.custom_pattern,
+                    min_chunk_size=self.min_chunk_size
+                )
             
             split_time = time.time() - start_time
-            logger.debug(f"Splitting completed in {split_time:.2f}s - {len(sentences)} sentences")
+            logger.debug(f"Splitting completed in {split_time:.2f}s - {len(chunks)} chunks")
             
-            if not sentences:
-                logger.warning(f"Document {doc_id} resulted in no sentences after splitting")
+            if not chunks:
+                logger.warning(f"Document {doc_id} resulted in no chunks after splitting")
                 return None
             
             # Step 3: Role classification
@@ -147,9 +212,9 @@ class DocumentProcessor:
             start_time = time.time()
             
             if self.use_caching and self.classifier:
-                labeled = self.classifier.classify(sentences)
+                labeled = self.classifier.classify(chunks)
             else:
-                labeled = assign_roles_llm(sentences, batch_size=self.batch_size)
+                labeled = assign_roles_llm(chunks, batch_size=self.batch_size)
             
             classify_time = time.time() - start_time
             logger.debug(f"Classification completed in {classify_time:.2f}s")
@@ -231,7 +296,6 @@ class DocumentProcessor:
                     all_chunks.extend(chunks)
                     stats.successful_documents += 1
                     stats.total_chunks += len(chunks)
-                    stats.total_sentences += len(chunks)
                     logger.info(f"Document {doc_id} added {len(chunks)} chunks")
                 else:
                     stats.failed_documents += 1
@@ -310,6 +374,7 @@ def process_dataset(
     input_file: str,
     output_file: str,
     batch_size: int = 3,
+    split_strategy: str = "double_newline",
     skip_errors: bool = True,
     log_level: str = "INFO",
     log_file: Optional[str] = None
@@ -321,6 +386,7 @@ def process_dataset(
         input_file: Path to input JSON file
         output_file: Path to output JSON file
         batch_size: Batch size for LLM classification
+        split_strategy: Splitting strategy (double_newline, single_newline, sentence, fixed_size, regex)
         skip_errors: Whether to skip failed documents
         log_level: Logging level
         log_file: Optional log file path
@@ -332,7 +398,7 @@ def process_dataset(
     setup_logging(level=log_level, log_file=log_file)
     
     # Create processor and run
-    processor = DocumentProcessor()
+    processor = DocumentProcessor(split_strategy=split_strategy)
     return processor.process_dataset(input_file, output_file, skip_errors=skip_errors)
 
 
@@ -343,6 +409,15 @@ if __name__ == "__main__":
     parser.add_argument("input_file", help="Input JSON file path")
     parser.add_argument("output_file", help="Output JSON file path")
     parser.add_argument("--batch-size", type=int, default=3, help="Batch size for classification")
+    parser.add_argument(
+        "--split-strategy",
+        default="double_newline",
+        choices=["double_newline", "single_newline", "sentence", "fixed_size", "regex"],
+        help="Paragraph splitting strategy"
+    )
+    parser.add_argument("--custom-pattern", help="Custom regex pattern for 'regex' strategy")
+    parser.add_argument("--fixed-size", type=int, help="Character count for 'fixed_size' strategy")
+    parser.add_argument("--min-chunk-size", type=int, help="Minimum chunk size in characters")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     parser.add_argument("--log-file", help="Optional log file path")
     parser.add_argument("--no-skip-errors", action="store_true", help="Raise error on document failure")
@@ -350,13 +425,21 @@ if __name__ == "__main__":
     args = parser.parse_args()
     
     try:
-        stats = process_dataset(
+        # Setup logging
+        setup_logging(level=args.log_level, log_file=args.log_file)
+        
+        # Create processor with custom settings
+        processor = DocumentProcessor(
+            split_strategy=args.split_strategy,
+            custom_pattern=args.custom_pattern,
+            fixed_size=args.fixed_size,
+            min_chunk_size=args.min_chunk_size
+        )
+        
+        stats = processor.process_dataset(
             input_file=args.input_file,
             output_file=args.output_file,
-            batch_size=args.batch_size,
-            skip_errors=not args.no_skip_errors,
-            log_level=args.log_level,
-            log_file=args.log_file
+            skip_errors=not args.no_skip_errors
         )
         
         print("\n" + "=" * 80)

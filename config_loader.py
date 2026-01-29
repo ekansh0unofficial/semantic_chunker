@@ -1,4 +1,4 @@
-from config import CLASSIFIER_CONFIG, PROCESSING_CONFIG
+from config import CLASSIFIER_CONFIG, PROCESSING_CONFIG, PARAGRAPH_SPLITTER_CONFIG
 from legal_role_classifier_llm import ClassifierConfig
 
 
@@ -15,3 +15,7 @@ def load_classifier_config() -> ClassifierConfig:
 
 def load_processing_config():
     return PROCESSING_CONFIG
+
+
+def load_paragraph_splitter_config():
+    return PARAGRAPH_SPLITTER_CONFIG

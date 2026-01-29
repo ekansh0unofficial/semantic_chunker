@@ -26,7 +26,15 @@ PROCESSING_CONFIG = {
     "skip_errors": True
 }
 
-# Custom Legal Abbreviations (add to default list)
+# Paragraph Splitter Configuration
+PARAGRAPH_SPLITTER_CONFIG = {
+    "strategy": "double_newline",  # double_newline, single_newline, sentence, fixed_size, regex
+    "custom_pattern": None,  # Custom regex pattern for 'regex' strategy
+    "fixed_size": 1000,  # Character count for 'fixed_size' strategy
+    "min_chunk_size": 50  # Minimum characters required for a valid chunk
+}
+
+# Custom Legal Abbreviations (no longer needed for paragraph splitter, kept for backward compatibility)
 CUSTOM_ABBREVIATIONS = [
     "Pvt.",
     "Pty.",
