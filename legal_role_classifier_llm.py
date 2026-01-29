@@ -335,7 +335,7 @@ if __name__ == "__main__":
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
     
-    from sentence_splitter import split_into_sentences_with_offsets
+    from depreciated.sentence_splitter import split_into_sentences_with_offsets
     from legal_text_cleaner import clean_legal_text
     
     # Test with sample data
