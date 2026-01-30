@@ -409,9 +409,9 @@ class SemanticChunker:
 def split_into_semantic_chunks(
     text: str,
     model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
-    similarity_threshold: float = 0.5,
-    min_sentences_per_chunk: int = 2,
-    max_sentences_per_chunk: int = 10,
+    similarity_threshold: float = 0.8,
+    min_sentences_per_chunk: int = 3,
+    max_sentences_per_chunk: int = 11,
     compute_doc_similarity: bool = True
 ) -> Tuple[List[Dict], Optional[np.ndarray]]:
     """
@@ -441,9 +441,9 @@ def select_top_k_chunks_from_text(
     text: str,
     k: int,
     model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
-    similarity_threshold: float = 0.5,
-    min_sentences_per_chunk: int = 2,
-    max_sentences_per_chunk: int = 10,
+    similarity_threshold: float = 0.8,
+    min_sentences_per_chunk: int = 3,
+    max_sentences_per_chunk: int = 11,
     sort_by: str = "doc_similarity"
 ) -> List[Dict]:
     """
@@ -522,9 +522,9 @@ if __name__ == "__main__":
     top_k_chunks = select_top_k_chunks_from_text(
         sample,
         k=k,
-        similarity_threshold=0.5,
-        min_sentences_per_chunk=2,
-        max_sentences_per_chunk=5,
+        similarity_threshold=0.8,
+        min_sentences_per_chunk=3,
+        max_sentences_per_chunk=11,
         sort_by="doc_similarity"
     )
     
