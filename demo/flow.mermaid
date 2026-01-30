@@ -1,0 +1,12 @@
+flowchart LR
+    A[Raw Legal JSON] --> B[Legal Text Cleaner]
+    B --> C[Semantic Chunker]
+    C --> D[All Chunks Output]
+    C --> E[Top-K Chunk Selector]
+    E --> F[Selective Output]
+
+    subgraph Processing Pipeline
+        B
+        C
+        E
+    end

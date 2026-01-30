@@ -1,0 +1,8 @@
+flowchart TD
+    A[Raw Judgment Text] --> B[Remove Law Report Headers]
+    B --> C[Remove Judge Lists]
+    C --> D[Remove Page Headers]
+    D --> E[Remove Citations]
+    E --> F[Fix Hyphen Breaks]
+    F --> G[Normalize Whitespace]
+    G --> H[Clean Legal Text]

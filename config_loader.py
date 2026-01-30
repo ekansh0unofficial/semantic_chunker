@@ -1,5 +1,5 @@
 from config import CLASSIFIER_CONFIG, PROCESSING_CONFIG, PARAGRAPH_SPLITTER_CONFIG
-from legal_role_classifier_llm import ClassifierConfig
+from depreciated.legal_role_classifier_llm import ClassifierConfig
 
 
 def load_classifier_config() -> ClassifierConfig:
