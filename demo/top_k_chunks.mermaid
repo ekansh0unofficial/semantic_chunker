@@ -1,0 +1,5 @@
+flowchart TD
+    A[All Semantic Chunks] --> B[Sort by doc_similarity]
+    B --> C[Pick Top K]
+    C --> D[Restore Original Order]
+    D --> E[Selective Output File]

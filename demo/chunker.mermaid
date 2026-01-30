@@ -1,0 +1,10 @@
+flowchart TD
+    A[Clean Text] --> B[Split into Sentences]
+    B --> C[Generate Sentence Embeddings]
+    C --> D[Compute Cosine Similarity]
+
+    D -->|High similarity| E[Same Chunk]
+    D -->|Low similarity| F[Start New Chunk]
+
+    E --> G[Semantic Chunk]
+    F --> G
