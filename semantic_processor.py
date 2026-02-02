@@ -12,7 +12,7 @@ from dataclasses import dataclass, asdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
 
-from config_loader import load_classifier_config, load_processing_config
+from config_loader import  load_processing_config
 from legal_text_cleaner import clean_legal_text, LegalTextCleaner
 from semantic_chunker import split_into_semantic_chunks, SemanticChunker
 
